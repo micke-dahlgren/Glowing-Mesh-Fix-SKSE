@@ -19,10 +19,6 @@
 
 namespace
 {
-    inline constexpr std::string_view kSkinTintDebugPrefix = "[GMF-SKINTINT]";
-    inline constexpr std::string_view kSkinTintProbePrefix = "[GMF-SKINTINT-PROBE]";
-    inline constexpr std::string_view kEyeEnvmapDebugPrefix = "[GMF-EYEENVMAP]";
-
     void InitializeLogging()
     {
         auto logPath = SKSE::log::log_directory();
@@ -47,7 +43,7 @@ namespace
         bool eyeEnvmap = true;
         bool eye = false;
         bool facegen = false;
-        bool hairTint = false;
+        bool hairTint = true;
         bool skinTint = true;
         bool skinned = false;
         bool projectedUV = false;
@@ -98,32 +94,6 @@ namespace
         const bool eyeLike = feature == RE::BSShaderMaterial::Feature::kEye ||
                              a_shaderProperty.flags.any(Flag::kEyeReflect);
         return eyeLike && a_shaderProperty.flags.any(Flag::kSoftLighting);
-    }
-
-    std::string ToLowerCopy(std::string a_text)
-    {
-        std::transform(
-            a_text.begin(),
-            a_text.end(),
-            a_text.begin(),
-            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return a_text;
-    }
-
-    bool IsProbeGeometry(const RE::BSGeometry* a_geometry)
-    {
-        if (!a_geometry || !a_geometry->name.c_str()) {
-            return false;
-        }
-        const auto name = ToLowerCopy(std::string(a_geometry->name.c_str()));
-        return name.find("handmale_big1stperson") != std::string::npos ||
-               name.find("1stpersonmalehands_0") != std::string::npos;
-    }
-
-    float ReadMaterialFloatAtOffset(const RE::BSLightingShaderMaterialBase& a_material, std::size_t a_offset)
-    {
-        const auto* base = reinterpret_cast<const std::uint8_t*>(std::addressof(a_material));
-        return *reinterpret_cast<const float*>(base + a_offset);
     }
 
     ShaderExecutionGroup ClassifyShaderExecutionGroup(const RE::BSLightingShaderProperty& a_shaderProperty)
@@ -268,6 +238,11 @@ namespace
         case ShaderExecutionGroup::facegen:
             return false;
         case ShaderExecutionGroup::hairTint:
+            // Hair branch: keep flags intact and zero sub-surface amount.
+            // Intentionally do not touch Hair_Soft_Lighting.
+            if (a_shaderProperty.flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSoftLighting)) {
+                return ZeroSubsurfaceOnMaterial(a_shaderProperty);
+            }
             return false;
         case ShaderExecutionGroup::skinTint:
             // Skin Tint path: keep shader flags intact, only neutralize lighting effects.
@@ -331,6 +306,9 @@ namespace
         ShaderExecutionGroup group = ShaderExecutionGroup::fallback;
         if (IsEyeEnvmapShaderType(*a_shaderProperty)) {
             group = ShaderExecutionGroup::eyeEnvmap;
+        } else if (materialFeature == RE::BSShaderMaterial::Feature::kHairTint ||
+                   a_shaderProperty->flags.any(Flag::kHairTint)) {
+            group = ShaderExecutionGroup::hairTint;
         } else if (materialFeature == RE::BSShaderMaterial::Feature::kDefault) {
             group = ShaderExecutionGroup::defaultLit;
         } else if (IsSkinTintShaderType(*a_shaderProperty)) {
@@ -344,116 +322,13 @@ namespace
             return false;
         }
 
-        if (group == ShaderExecutionGroup::eyeEnvmap) {
-            const auto geometryName = (a_geometry && a_geometry->name.c_str()) ? a_geometry->name.c_str() : "<null>";
-            SKSE::log::warn(
-                "{} before geometry='{}' feature={} soft={} envmap={} eyeReflect={} rim={} back={}",
-                kEyeEnvmapDebugPrefix,
-                geometryName,
-                static_cast<std::uint32_t>(materialFeature),
-                a_shaderProperty->flags.any(Flag::kSoftLighting),
-                a_shaderProperty->flags.any(Flag::kEnvMap),
-                a_shaderProperty->flags.any(Flag::kEyeReflect),
-                a_shaderProperty->flags.any(Flag::kRimLighting),
-                a_shaderProperty->flags.any(Flag::kBackLighting));
-        }
-
         // Keep existing defaultLit behavior constrained to soft-lighting meshes.
         if (group == ShaderExecutionGroup::defaultLit &&
             !a_shaderProperty->flags.any(Flag::kSoftLighting)) {
             return false;
         }
 
-        if (group == ShaderExecutionGroup::skinTint) {
-            const auto geometryName = (a_geometry && a_geometry->name.c_str()) ? a_geometry->name.c_str() : "<null>";
-            float materialEffect1 = -1.0f;
-            float materialEffect2 = -1.0f;
-            RE::BSLightingShaderMaterialBase* lightingMaterial = nullptr;
-            if (a_shaderProperty->material &&
-                a_shaderProperty->GetMaterialType() == RE::BSShaderMaterial::Type::kLighting) {
-                lightingMaterial = static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty->material);
-                materialEffect1 = lightingMaterial->subSurfaceLightRolloff;
-                materialEffect2 = lightingMaterial->rimLightPower;
-            }
-            SKSE::log::warn(
-                "{} before geometry='{}' feature={} group={} soft={} rim={} back={} prop1={} prop2={} mat1={} mat2={}",
-                kSkinTintDebugPrefix,
-                geometryName,
-                static_cast<std::uint32_t>(materialFeature),
-                static_cast<std::uint32_t>(group),
-                a_shaderProperty->flags.any(Flag::kSoftLighting),
-                a_shaderProperty->flags.any(Flag::kRimLighting),
-                a_shaderProperty->flags.any(Flag::kBackLighting),
-                a_shaderProperty->specularLODFade,
-                a_shaderProperty->envmapLODFade,
-                materialEffect1,
-                materialEffect2);
-
-            if (IsProbeGeometry(a_geometry) && lightingMaterial) {
-                SKSE::log::warn(
-                    "{} before geometry='{}' mat80={} mat84={} mat88={} mat8C={} mat90={} mat94={}",
-                    kSkinTintProbePrefix,
-                    geometryName,
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x80),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x84),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x88),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x8C),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x90),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x94));
-            }
-        }
-
         const bool patched = ApplyPatchForGroup(*a_shaderProperty, group);
-        if (group == ShaderExecutionGroup::eyeEnvmap) {
-            const auto geometryName = (a_geometry && a_geometry->name.c_str()) ? a_geometry->name.c_str() : "<null>";
-            SKSE::log::warn(
-                "{} after geometry='{}' patched={} soft={} envmap={} eyeReflect={} rim={} back={}",
-                kEyeEnvmapDebugPrefix,
-                geometryName,
-                patched,
-                a_shaderProperty->flags.any(Flag::kSoftLighting),
-                a_shaderProperty->flags.any(Flag::kEnvMap),
-                a_shaderProperty->flags.any(Flag::kEyeReflect),
-                a_shaderProperty->flags.any(Flag::kRimLighting),
-                a_shaderProperty->flags.any(Flag::kBackLighting));
-        }
-        if (group == ShaderExecutionGroup::skinTint) {
-            const auto geometryName = (a_geometry && a_geometry->name.c_str()) ? a_geometry->name.c_str() : "<null>";
-            float materialEffect1 = -1.0f;
-            float materialEffect2 = -1.0f;
-            RE::BSLightingShaderMaterialBase* lightingMaterial = nullptr;
-            if (a_shaderProperty->material &&
-                a_shaderProperty->GetMaterialType() == RE::BSShaderMaterial::Type::kLighting) {
-                lightingMaterial = static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty->material);
-                materialEffect1 = lightingMaterial->subSurfaceLightRolloff;
-                materialEffect2 = lightingMaterial->rimLightPower;
-            }
-            SKSE::log::warn(
-                "{} after geometry='{}' feature={} group={} patched={} prop1={} prop2={} mat1={} mat2={}",
-                kSkinTintDebugPrefix,
-                geometryName,
-                static_cast<std::uint32_t>(materialFeature),
-                static_cast<std::uint32_t>(group),
-                patched,
-                a_shaderProperty->specularLODFade,
-                a_shaderProperty->envmapLODFade,
-                materialEffect1,
-                materialEffect2);
-
-            if (IsProbeGeometry(a_geometry) && lightingMaterial) {
-                SKSE::log::warn(
-                    "{} after geometry='{}' mat80={} mat84={} mat88={} mat8C={} mat90={} mat94={}",
-                    kSkinTintProbePrefix,
-                    geometryName,
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x80),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x84),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x88),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x8C),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x90),
-                    ReadMaterialFloatAtOffset(*lightingMaterial, 0x94));
-            }
-        }
-
         return patched;
     }
 

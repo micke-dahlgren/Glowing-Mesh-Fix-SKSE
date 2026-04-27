@@ -1,0 +1,12 @@
+build/
+build-clean/
+build2/
+install/
+.vs/
+*.user
+*.suo
+*.obj
+*.pdb
+*.ilk
+*.ipch
+TestData/

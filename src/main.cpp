@@ -86,7 +86,7 @@ namespace
         return static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty.material);
     }
 
-    bool ZeroSubsurfaceOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
+    bool ZeroSoftLightPowerOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
     {
         auto* lightingMaterial = GetLightingMaterial(a_shaderProperty);
         if (!lightingMaterial) {
@@ -109,6 +109,18 @@ namespace
             return false;
         }
         lightingMaterial->rimLightPower = 0.0f;
+        return true;
+    }
+
+    bool ZeroBackLightPowerOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
+    {
+        using Flag = RE::BSShaderProperty::EShaderPropertyFlag8;
+        if (!a_shaderProperty.flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kBackLighting)) {
+            return false;
+        }
+        // Lighting material has no dedicated back-light power member in CommonLibSSE-NG.
+        // Clearing the shader back-light flag is the safest equivalent to a zeroed effect.
+        a_shaderProperty.SetFlags(Flag::kBackLighting, false);
         return true;
     }
 
@@ -145,25 +157,29 @@ namespace
         const bool hasSoft = a_shaderProperty->flags.any(Flag::kSoftLighting);
         const bool hasRim = a_shaderProperty->flags.any(Flag::kRimLighting);
         const bool hasBack = a_shaderProperty->flags.any(Flag::kBackLighting);
+        const bool hasCombo = (hasSoft && hasRim) || (hasSoft && hasBack) || (hasRim && hasBack);
+        const bool hasNone = !hasSoft && !hasRim && !hasBack;
+        if (hasNone) {
+            return false;
+        }
 
-        // Catch-all rule 1 (highest priority):
-        // if all three are present, remove all three flags.
-        if (hasRim && hasBack) {
+        if (hasCombo) {
             ClearSoftRimAndBackLightingFlags(*a_shaderProperty);
             return true;
         }
 
         bool patched = false;
-        // Catch-all rule 2:
-        // if soft is present, zero sub-surface amount.
+
         if (hasSoft) {
-            patched = ZeroSubsurfaceOnMaterial(*a_shaderProperty) || patched;
+            patched = ZeroSoftLightPowerOnMaterial(*a_shaderProperty) || patched;
         }
 
-        // Catch-all rule 4:
-        // if rim is present, zero rim-light amount.
         if (hasRim) {
             patched = ZeroRimLightPowerOnMaterial(*a_shaderProperty) || patched;
+        }
+
+        if (hasBack) {
+            patched = ZeroBackLightPowerOnMaterial(*a_shaderProperty) || patched;
         }
 
 

@@ -38,138 +38,6 @@ namespace
         spdlog::set_pattern("[%Y-%m-%d %T.%e] [%^%l%$] %v");
     }
 
-    struct ShaderPassConfig
-    {
-        bool eyeEnvmap = true;
-        bool eye = false;
-        bool facegen = false;
-        bool hairTint = true;
-        bool skinTint = true;
-        bool skinned = false;
-        bool projectedUV = false;
-        bool landscapeAndLOD = false;
-        bool treeAnim = false;
-        bool defaultLit = true;
-        bool fallback = false;
-    };
-
-    inline constexpr ShaderPassConfig kShaderPasses{};
-
-    enum class ShaderExecutionGroup : std::uint8_t
-    {
-        eyeEnvmap,
-        eye,
-        facegen,
-        hairTint,
-        skinTint,
-        skinned,
-        projectedUV,
-        landscapeAndLOD,
-        treeAnim,
-        defaultLit,
-        fallback
-    };
-
-    RE::BSShaderMaterial::Feature GetMaterialFeature(const RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        if (!a_shaderProperty.material) {
-            return RE::BSShaderMaterial::Feature::kNone;
-        }
-
-        return a_shaderProperty.material->GetFeature();
-    }
-
-    bool IsSkinTintShaderType(const RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        const auto feature = GetMaterialFeature(a_shaderProperty);
-        // Skin Tint is distinct from Hair Tint; treat FaceGen feature buckets as Skin Tint.
-        return feature == RE::BSShaderMaterial::Feature::kFaceGen ||
-               feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint;
-    }
-
-    bool IsEyeEnvmapShaderType(const RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-        const auto feature = GetMaterialFeature(a_shaderProperty);
-        const bool eyeLike = feature == RE::BSShaderMaterial::Feature::kEye ||
-                             a_shaderProperty.flags.any(Flag::kEyeReflect);
-        return eyeLike && a_shaderProperty.flags.any(Flag::kSoftLighting);
-    }
-
-    ShaderExecutionGroup ClassifyShaderExecutionGroup(const RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        const auto feature = GetMaterialFeature(a_shaderProperty);
-        using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-        switch (feature) {
-        case RE::BSShaderMaterial::Feature::kEye:
-            return ShaderExecutionGroup::eye;
-        case RE::BSShaderMaterial::Feature::kFaceGen:
-        case RE::BSShaderMaterial::Feature::kFaceGenRGBTint:
-            return ShaderExecutionGroup::facegen;
-        case RE::BSShaderMaterial::Feature::kHairTint:
-            return ShaderExecutionGroup::hairTint;
-        case RE::BSShaderMaterial::Feature::kLODLand:
-        case RE::BSShaderMaterial::Feature::kLODLandNoise:
-        case RE::BSShaderMaterial::Feature::kMultiTexLand:
-        case RE::BSShaderMaterial::Feature::kMultiTexLandLODBlend:
-        case RE::BSShaderMaterial::Feature::kLODObjectsHD:
-        case RE::BSShaderMaterial::Feature::kCloud:
-            return ShaderExecutionGroup::landscapeAndLOD;
-        case RE::BSShaderMaterial::Feature::kTreeAnim:
-            return ShaderExecutionGroup::treeAnim;
-        default:
-            break;
-        }
-
-        if (a_shaderProperty.flags.any(Flag::kProjectedUV)) {
-            return ShaderExecutionGroup::projectedUV;
-        }
-
-        if (a_shaderProperty.flags.any(Flag::kSkinned)) {
-            return ShaderExecutionGroup::skinned;
-        }
-
-        if (feature == RE::BSShaderMaterial::Feature::kDefault ||
-            feature == RE::BSShaderMaterial::Feature::kEnvironmentMap ||
-            feature == RE::BSShaderMaterial::Feature::kGlowMap ||
-            feature == RE::BSShaderMaterial::Feature::kParallax ||
-            feature == RE::BSShaderMaterial::Feature::kParallaxOcc ||
-            feature == RE::BSShaderMaterial::Feature::kMultilayerParallax) {
-            return ShaderExecutionGroup::defaultLit;
-        }
-
-        return ShaderExecutionGroup::fallback;
-    }
-
-    bool ShouldPatchGroup(ShaderExecutionGroup a_group)
-    {
-        switch (a_group) {
-        case ShaderExecutionGroup::eyeEnvmap:
-            return kShaderPasses.eyeEnvmap;
-        case ShaderExecutionGroup::eye:
-            return kShaderPasses.eye;
-        case ShaderExecutionGroup::facegen:
-            return kShaderPasses.facegen;
-        case ShaderExecutionGroup::hairTint:
-            return kShaderPasses.hairTint;
-        case ShaderExecutionGroup::skinTint:
-            return kShaderPasses.skinTint;
-        case ShaderExecutionGroup::skinned:
-            return kShaderPasses.skinned;
-        case ShaderExecutionGroup::projectedUV:
-            return kShaderPasses.projectedUV;
-        case ShaderExecutionGroup::landscapeAndLOD:
-            return kShaderPasses.landscapeAndLOD;
-        case ShaderExecutionGroup::treeAnim:
-            return kShaderPasses.treeAnim;
-        case ShaderExecutionGroup::defaultLit:
-            return kShaderPasses.defaultLit;
-        case ShaderExecutionGroup::fallback:
-            return kShaderPasses.fallback;
-        default:
-            return false;
-        }
-    }
 
     void ClearSoftLightingFlag(RE::BSLightingShaderProperty& a_shaderProperty)
     {
@@ -221,55 +89,23 @@ namespace
         return true;
     }
 
-    void ClearSoftLightingFlagOnly(RE::BSLightingShaderProperty& a_shaderProperty)
+    bool ZeroRimLightPowerOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
     {
-        using Flag8 = RE::BSShaderProperty::EShaderPropertyFlag8;
-        a_shaderProperty.SetFlags(Flag8::kSoftLighting, false);
-    }
-
-    bool ApplyPatchForGroup(RE::BSLightingShaderProperty& a_shaderProperty, ShaderExecutionGroup a_group)
-    {
-        switch (a_group) {
-        case ShaderExecutionGroup::eyeEnvmap:
-            // Eye path: keep flags intact, only zero sub-surface amount.
-            return ZeroSubsurfaceOnMaterial(a_shaderProperty);
-        case ShaderExecutionGroup::eye:
-            return false;
-        case ShaderExecutionGroup::facegen:
-            return false;
-        case ShaderExecutionGroup::hairTint:
-            // Hair branch: keep flags intact and zero sub-surface amount.
-            // Intentionally do not touch Hair_Soft_Lighting.
-            if (a_shaderProperty.flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSoftLighting)) {
-                return ZeroSubsurfaceOnMaterial(a_shaderProperty);
-            }
-            return false;
-        case ShaderExecutionGroup::skinTint:
-            // Skin Tint path: keep shader flags intact, only neutralize lighting effects.
-            return ZeroLightingEffectsOnMaterial(a_shaderProperty);
-        case ShaderExecutionGroup::skinned:
-            return false;
-        case ShaderExecutionGroup::projectedUV:
-            return false;
-        case ShaderExecutionGroup::landscapeAndLOD:
-            return false;
-        case ShaderExecutionGroup::treeAnim:
-            return false;
-        case ShaderExecutionGroup::defaultLit:
-            if (a_shaderProperty.flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kRimLighting) &&
-                a_shaderProperty.flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kBackLighting)) {
-                ClearSoftRimAndBackLightingFlags(a_shaderProperty);  // case 3: default + soft + rim + back
-            } else if (a_shaderProperty.flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kRimLighting)) {
-                ClearSoftAndRimLightingFlags(a_shaderProperty);  // case 2: default + soft + rim
-            } else {
-                ClearSoftLightingFlag(a_shaderProperty);  // case 1: default + only soft
-            }
-            return true;
-        case ShaderExecutionGroup::fallback:
-            return false;
-        default:
+        if (!a_shaderProperty.material) {
             return false;
         }
+        if (a_shaderProperty.GetMaterialType() != RE::BSShaderMaterial::Type::kLighting) {
+            return false;
+        }
+        auto* lightingMaterial = static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty.material);
+        lightingMaterial->rimLightPower = 0.0f;
+        return true;
+    }
+
+    void ClearBackLightingFlag(RE::BSLightingShaderProperty& a_shaderProperty)
+    {
+        using Flag8 = RE::BSShaderProperty::EShaderPropertyFlag8;
+        a_shaderProperty.SetFlags(Flag8::kBackLighting, false);
     }
 
     bool PatchLightingShaderProperty(RE::BSLightingShaderProperty* a_shaderProperty, RE::BSGeometry* a_geometry);
@@ -302,33 +138,32 @@ namespace
 
         using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
         (void)a_geometry;
-        const auto materialFeature = GetMaterialFeature(*a_shaderProperty);
-        ShaderExecutionGroup group = ShaderExecutionGroup::fallback;
-        if (IsEyeEnvmapShaderType(*a_shaderProperty)) {
-            group = ShaderExecutionGroup::eyeEnvmap;
-        } else if (materialFeature == RE::BSShaderMaterial::Feature::kHairTint ||
-                   a_shaderProperty->flags.any(Flag::kHairTint)) {
-            group = ShaderExecutionGroup::hairTint;
-        } else if (materialFeature == RE::BSShaderMaterial::Feature::kDefault) {
-            group = ShaderExecutionGroup::defaultLit;
-        } else if (IsSkinTintShaderType(*a_shaderProperty)) {
-            // NifSkope "Skin Tint" route.
-            group = ShaderExecutionGroup::skinTint;
-        } else {
-            return false;
+        const bool hasSoft = a_shaderProperty->flags.any(Flag::kSoftLighting);
+        const bool hasRim = a_shaderProperty->flags.any(Flag::kRimLighting);
+        const bool hasBack = a_shaderProperty->flags.any(Flag::kBackLighting);
+
+        // Catch-all rule 1 (highest priority):
+        // if all three are present, remove all three flags.
+        if (hasRim && hasBack) {
+            ClearSoftRimAndBackLightingFlags(*a_shaderProperty);
+            return true;
         }
 
-        if (!ShouldPatchGroup(group)) {
-            return false;
+        bool patched = false;
+        // Catch-all rule 2:
+        // if soft is present, zero sub-surface amount.
+        if (hasSoft) {
+            patched = ZeroSubsurfaceOnMaterial(*a_shaderProperty) || patched;
         }
 
-        // Keep existing defaultLit behavior constrained to soft-lighting meshes.
-        if (group == ShaderExecutionGroup::defaultLit &&
-            !a_shaderProperty->flags.any(Flag::kSoftLighting)) {
-            return false;
+        // Catch-all rule 4:
+        // if rim is present, zero rim-light amount.
+        if (hasRim) {
+            patched = ZeroRimLightPowerOnMaterial(*a_shaderProperty) || patched;
         }
 
-        const bool patched = ApplyPatchForGroup(*a_shaderProperty, group);
+
+
         return patched;
     }
 

@@ -14,8 +14,23 @@
 #include <spdlog/sinks/basic_file_sink.h>
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_set>
+
+// Optimization flag: disables cell-attach patch scheduling by default.
+// This avoids large task-queue bursts during heavy cell streaming.
+// SetupGeometry hook remains active and applies patches when geometry is built.
+#ifndef GMF_ENABLE_CELL_ATTACH_PATCH
+#define GMF_ENABLE_CELL_ATTACH_PATCH 0
+#endif
+// Optimization flag: when attach patching is enabled, require "live 3D" first.
+// "Live 3D" means Get3D() is non-null and patch work can actually touch scene data.
+// This skips premature attach events that would create redundant queue overhead.
+#ifndef GMF_ATTACH_REQUIRES_3D
+#define GMF_ATTACH_REQUIRES_3D 1
+#endif
 
 namespace
 {
@@ -60,52 +75,41 @@ namespace
         a_shaderProperty.SetFlags(Flag8::kBackLighting, false);
     }
 
-    bool ZeroLightingEffectsOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
+    RE::BSLightingShaderMaterialBase* GetLightingMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
     {
         if (!a_shaderProperty.material) {
-            return false;
+            return nullptr;
         }
         if (a_shaderProperty.GetMaterialType() != RE::BSShaderMaterial::Type::kLighting) {
-            return false;
+            return nullptr;
         }
-        auto* lightingMaterial = static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty.material);
-
-        // These two material floats line up with NIF "Lighting Effect 1/2" behavior.
-        lightingMaterial->subSurfaceLightRolloff = 0.0f;  // Lighting Effect 1
-        lightingMaterial->rimLightPower = 0.0f;           // Lighting Effect 2
-        return true;
+        return static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty.material);
     }
 
     bool ZeroSubsurfaceOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
     {
-        if (!a_shaderProperty.material) {
+        auto* lightingMaterial = GetLightingMaterial(a_shaderProperty);
+        if (!lightingMaterial) {
             return false;
         }
-        if (a_shaderProperty.GetMaterialType() != RE::BSShaderMaterial::Type::kLighting) {
+        if (lightingMaterial->subSurfaceLightRolloff == 0.0f) {
             return false;
         }
-        auto* lightingMaterial = static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty.material);
         lightingMaterial->subSurfaceLightRolloff = 0.0f;
         return true;
     }
 
     bool ZeroRimLightPowerOnMaterial(RE::BSLightingShaderProperty& a_shaderProperty)
     {
-        if (!a_shaderProperty.material) {
+        auto* lightingMaterial = GetLightingMaterial(a_shaderProperty);
+        if (!lightingMaterial) {
             return false;
         }
-        if (a_shaderProperty.GetMaterialType() != RE::BSShaderMaterial::Type::kLighting) {
+        if (lightingMaterial->rimLightPower == 0.0f) {
             return false;
         }
-        auto* lightingMaterial = static_cast<RE::BSLightingShaderMaterialBase*>(a_shaderProperty.material);
         lightingMaterial->rimLightPower = 0.0f;
         return true;
-    }
-
-    void ClearBackLightingFlag(RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        using Flag8 = RE::BSShaderProperty::EShaderPropertyFlag8;
-        a_shaderProperty.SetFlags(Flag8::kBackLighting, false);
     }
 
     bool PatchLightingShaderProperty(RE::BSLightingShaderProperty* a_shaderProperty, RE::BSGeometry* a_geometry);
@@ -161,7 +165,6 @@ namespace
         if (hasRim) {
             patched = ZeroRimLightPowerOnMaterial(*a_shaderProperty) || patched;
         }
-
 
 
         return patched;
@@ -239,6 +242,43 @@ namespace
         task->AddTask([]() { PatchAllCurrentlyLoadedReferences(); });
     }
 
+#if GMF_ENABLE_CELL_ATTACH_PATCH
+    std::mutex g_pendingAttachMutex;
+    std::unordered_set<std::uint32_t> g_pendingAttachRefs;
+
+    bool TryMarkAttachPending(std::uint32_t a_formID)
+    {
+        std::scoped_lock lock(g_pendingAttachMutex);
+        return g_pendingAttachRefs.insert(a_formID).second;
+    }
+
+    void ClearAttachPending(std::uint32_t a_formID)
+    {
+        std::scoped_lock lock(g_pendingAttachMutex);
+        g_pendingAttachRefs.erase(a_formID);
+    }
+
+    void QueueDeferredAttachPatch(RE::NiPointer<RE::TESObjectREFR> a_refHandle, std::uint32_t a_formID)
+    {
+        if (auto* task = SKSE::GetTaskInterface()) {
+            task->AddTask([a_refHandle, a_formID]() {
+                if (auto ref = a_refHandle.get()) {
+                    auto* object3D = ref->Get3D();
+                    PatchSceneObject(object3D);
+                }
+                ClearAttachPending(a_formID);
+            });
+            return;
+        }
+
+        if (auto ref = a_refHandle.get()) {
+            auto* object3D = ref->Get3D();
+            PatchSceneObject(object3D);
+        }
+        ClearAttachPending(a_formID);
+    }
+#endif
+
     class CellAttachSink final : public RE::BSTEventSink<RE::TESCellAttachDetachEvent>
     {
     public:
@@ -250,17 +290,29 @@ namespace
                 return RE::BSEventNotifyControl::kContinue;
             }
 
-            // Defer patching to task queue to avoid touching partially-constructed 3D.
+#if GMF_ENABLE_CELL_ATTACH_PATCH
             auto refHandle = a_event->reference;
-            if (auto* task = SKSE::GetTaskInterface()) {
-                task->AddTask([refHandle]() {
-                    if (auto ref = refHandle.get()) {
-                        PatchReference(ref);
-                    }
-                });
-            } else {
-                PatchReference(a_event->reference.get());
+            auto ref = refHandle.get();
+            if (!ref) {
+                return RE::BSEventNotifyControl::kContinue;
             }
+
+            const std::uint32_t formID = ref->GetFormID();
+            if (!TryMarkAttachPending(formID)) {
+                return RE::BSEventNotifyControl::kContinue;
+            }
+
+#if GMF_ATTACH_REQUIRES_3D
+            if (!ref->Get3D()) {
+                ClearAttachPending(formID);
+                return RE::BSEventNotifyControl::kContinue;
+            }
+#endif
+            // Defer patching to task queue; setup hook still provides correctness coverage.
+            QueueDeferredAttachPatch(refHandle, formID);
+#else
+            // Attach patch path disabled for optimization: rely on setup hook patching only.
+#endif
             return RE::BSEventNotifyControl::kContinue;
         }
     };
@@ -289,7 +341,13 @@ namespace
 
     bool SetEffectLightingScales(RE::StaticFunctionTag*, float, float)
     {
-        // MVP mode ignores MCM slider values and always forces soft/rim/back off.
+        // Keep loaded references in sync when settings are changed.
+        QueuePatchAllReferences();
+        return true;
+    }
+
+    bool RepatchLoadedReferencesNow(RE::StaticFunctionTag*)
+    {
         QueuePatchAllReferences();
         return true;
     }
@@ -303,6 +361,7 @@ namespace
         a_vm->RegisterFunction("GetEffectLighting1Scale"sv, "GlowingMeshFix_Native"sv, GetEffectLighting1Scale);
         a_vm->RegisterFunction("GetEffectLighting2Scale"sv, "GlowingMeshFix_Native"sv, GetEffectLighting2Scale);
         a_vm->RegisterFunction("SetEffectLightingScales"sv, "GlowingMeshFix_Native"sv, SetEffectLightingScales);
+        a_vm->RegisterFunction("RepatchLoadedReferencesNow"sv, "GlowingMeshFix_Native"sv, RepatchLoadedReferencesNow);
         return true;
     }
 
@@ -320,6 +379,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     }
 
     RegisterEventSinks();
+    // Startup sweep keeps currently loaded references in sync immediately.
     QueuePatchAllReferences();
     return true;
 }

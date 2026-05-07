@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
-#include <string_view>
 #include <unordered_set>
 
 // Optimization flag: disables cell-attach patch scheduling by default.
@@ -345,42 +344,6 @@ namespace
         sources->AddEventSink<RE::TESCellAttachDetachEvent>(&g_cellAttachSink);
     }
 
-    float GetEffectLighting1Scale(RE::StaticFunctionTag*)
-    {
-        return 0.0f;
-    }
-
-    float GetEffectLighting2Scale(RE::StaticFunctionTag*)
-    {
-        return 0.0f;
-    }
-
-    bool SetEffectLightingScales(RE::StaticFunctionTag*, float, float)
-    {
-        // Keep loaded references in sync when settings are changed.
-        QueuePatchAllReferences();
-        return true;
-    }
-
-    bool RepatchLoadedReferencesNow(RE::StaticFunctionTag*)
-    {
-        QueuePatchAllReferences();
-        return true;
-    }
-
-    bool RegisterPapyrus(RE::BSScript::IVirtualMachine* a_vm)
-    {
-        if (!a_vm) {
-            return false;
-        }
-
-        a_vm->RegisterFunction("GetEffectLighting1Scale"sv, "GlowingMeshFix_Native"sv, GetEffectLighting1Scale);
-        a_vm->RegisterFunction("GetEffectLighting2Scale"sv, "GlowingMeshFix_Native"sv, GetEffectLighting2Scale);
-        a_vm->RegisterFunction("SetEffectLightingScales"sv, "GlowingMeshFix_Native"sv, SetEffectLightingScales);
-        a_vm->RegisterFunction("RepatchLoadedReferencesNow"sv, "GlowingMeshFix_Native"sv, RepatchLoadedReferencesNow);
-        return true;
-    }
-
 }
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
@@ -389,10 +352,6 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
     SKSE::Init(a_skse);
     SKSE::AllocTrampoline(1 << 8);
     LightingSetupHook::Install();
-
-    if (auto* papyrus = SKSE::GetPapyrusInterface()) {
-        papyrus->Register(RegisterPapyrus);
-    }
 
     RegisterEventSinks();
     // Startup sweep keeps currently loaded references in sync immediately.

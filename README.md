@@ -103,24 +103,8 @@ The generated plugin DLL is built in the preset build directory:
 - `build/debug/Debug/GlowingMeshFix.dll`
 - `build/release/Release/GlowingMeshFix.dll`
 
-## Automatic copy to Skyrim Data folder (optional)
 
-The CMake project automatically copies the built DLL (and PDB when available) after build if one of these environment variables is set:
-
-- `SKYRIM_MODS_FOLDER` -> copies to  
-  `%SKYRIM_MODS_FOLDER%/GlowingMeshFix/SKSE/Plugins`
-- otherwise `SKYRIM_FOLDER` (must contain `Data`) -> copies to  
-  `%SKYRIM_FOLDER%/Data/SKSE/Plugins`
-
-Example:
-
-```powershell
-$env:SKYRIM_FOLDER = "D:\Games\Skyrim Special Edition"
-cmake --preset release
-cmake --build --preset release
-```
-
-## Manual install
+## Install
 
 If you do not use the environment variables above, copy the built DLL manually to:
 
@@ -128,43 +112,3 @@ If you do not use the environment variables above, copy the built DLL manually t
 
 For debugging, also copy the `.pdb` file next to the DLL.
 
-## Compile Papyrus scripts
-
-This repo includes Papyrus source files in `scripts/source`:
-
-- `GlowingMeshFix_Native.psc` (native function declarations)
-- `GlowingMeshFix_MCM.psc` (SkyUI MCM menu script)
-
-Use the included helper script:
-
-```powershell
-.\scripts\compile-papyrus.ps1 `
-  -PapyrusCompilerPath "<path to PapyrusCompiler.exe>" `
-  -SkyrimDataPath "<path to Skyrim>\Data" `
-  -SkyUISourcePath "<path to SkyUI>\Scripts\Source"
-```
-
-Example output location:
-
-- `scripts/compiled/GlowingMeshFix_Native.pex`
-- `scripts/compiled/GlowingMeshFix_MCM.pex`
-
-Copy the `.pex` files to your mod at:
-
-`<your mod>\Data\Scripts`
-
-## Create the MCM quest (Creation Kit)
-
-In your new plugin/mod (ESP/ESL):
-
-1. Create a new Quest (for example `GlowingMeshFix_MCMQuest`).
-2. Set **Start Game Enabled** = true and **Run Once** = true.
-3. On the quest scripts tab, add script `GlowingMeshFix_MCM`.
-4. Save and load the game (or start a new game) so SkyUI registers the menu.
-
-Required files in your mod package:
-
-- `Data/SKSE/Plugins/GlowingMeshFix.dll`
-- `Data/Scripts/GlowingMeshFix_Native.pex`
-- `Data/Scripts/GlowingMeshFix_MCM.pex`
-- your quest/plugin file (ESP/ESL) with `GlowingMeshFix_MCM` attached

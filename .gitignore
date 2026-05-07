@@ -1,7 +1,6 @@
 build/
-build-clean/
-build2/
 install/
+mod output/
 .vs/
 *.user
 *.suo

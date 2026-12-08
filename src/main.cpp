@@ -1,22 +1,11 @@
 #include "PCH.h"
 
 #include "RE/B/BSGeometry.h"
-#include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSShaderMaterial.h"
-#include "RE/N/NiNode.h"
-#include "RE/S/ScriptEventSourceHolder.h"
-#include "RE/T/TESImageSpaceModifier.h"
-#include "RE/T/TES.h"
-#include "RE/T/TESCellAttachDetachEvent.h"
-#include "RE/T/TESObjectREFR.h"
 #include "SKSE/Logger.h"
 #include <spdlog/sinks/basic_file_sink.h>
-#include <algorithm>
-#include <cstdint>
-#include <mutex>
-#include <string>
-#include <unordered_set>
 
 // Optimization flag: disables cell-attach patch scheduling by default.
 // This avoids large task-queue bursts during heavy cell streaming.
@@ -29,6 +18,16 @@
 // This skips premature attach events that would create redundant queue overhead.
 #ifndef GMF_ATTACH_REQUIRES_3D
 #define GMF_ATTACH_REQUIRES_3D 1
+#endif
+
+#if GMF_ENABLE_CELL_ATTACH_PATCH
+#include "RE/N/NiNode.h"
+#include "RE/S/ScriptEventSourceHolder.h"
+#include "RE/T/TESCellAttachDetachEvent.h"
+#include "RE/T/TESObjectREFR.h"
+#include <cstdint>
+#include <mutex>
+#include <unordered_set>
 #endif
 
 namespace
@@ -45,25 +44,11 @@ namespace
         auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(logPath->string(), true);
         auto logger = std::make_shared<spdlog::logger>("global log", std::move(sink));
 
-        logger->set_level(spdlog::level::trace);
-        logger->flush_on(spdlog::level::trace);
+        logger->set_level(spdlog::level::info);
+        logger->flush_on(spdlog::level::info);
 
         spdlog::set_default_logger(std::move(logger));
         spdlog::set_pattern("[%Y-%m-%d %T.%e] [%^%l%$] %v");
-    }
-
-
-    void ClearSoftLightingFlag(RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        using Flag8 = RE::BSShaderProperty::EShaderPropertyFlag8;
-        a_shaderProperty.SetFlags(Flag8::kSoftLighting, false);
-    }
-
-    void ClearSoftAndRimLightingFlags(RE::BSLightingShaderProperty& a_shaderProperty)
-    {
-        using Flag8 = RE::BSShaderProperty::EShaderPropertyFlag8;
-        a_shaderProperty.SetFlags(Flag8::kSoftLighting, false);
-        a_shaderProperty.SetFlags(Flag8::kRimLighting, false);
     }
 
     void ClearSoftRimAndBackLightingFlags(RE::BSLightingShaderProperty& a_shaderProperty)
@@ -123,36 +108,13 @@ namespace
         return true;
     }
 
-    bool PatchLightingShaderProperty(RE::BSLightingShaderProperty* a_shaderProperty, RE::BSGeometry* a_geometry);
-
-    class LightingSetupHook
-    {
-    public:
-        static void Install()
-        {
-            REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_BSLightingShaderProperty[0] };
-            _SetupGeometry = vtbl.write_vfunc(0x27, SetupGeometry);
-        }
-
-    private:
-        static bool SetupGeometry(RE::BSLightingShaderProperty* a_this, RE::BSGeometry* a_geometry)
-        {
-            const bool result = _SetupGeometry(a_this, a_geometry);
-            PatchLightingShaderProperty(a_this, a_geometry);
-            return result;
-        }
-
-        static inline REL::Relocation<decltype(SetupGeometry)> _SetupGeometry;
-    };
-
-    bool PatchLightingShaderProperty(RE::BSLightingShaderProperty* a_shaderProperty, RE::BSGeometry* a_geometry)
+    bool PatchLightingShaderProperty(RE::BSLightingShaderProperty* a_shaderProperty)
     {
         if (!a_shaderProperty) {
             return false;
         }
 
         using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-        (void)a_geometry;
         const bool hasSoft = a_shaderProperty->flags.any(Flag::kSoftLighting);
         const bool hasRim = a_shaderProperty->flags.any(Flag::kRimLighting);
         const bool hasBack = a_shaderProperty->flags.any(Flag::kBackLighting);
@@ -181,24 +143,39 @@ namespace
             patched = ZeroBackLightPowerOnMaterial(*a_shaderProperty) || patched;
         }
 
-
         return patched;
     }
 
+    class LightingSetupHook
+    {
+    public:
+        static void Install()
+        {
+            REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_BSLightingShaderProperty[0] };
+            _SetupGeometry = vtbl.write_vfunc(0x27, SetupGeometry);
+        }
+
+    private:
+        static bool SetupGeometry(RE::BSLightingShaderProperty* a_this, RE::BSGeometry* a_geometry)
+        {
+            const bool result = _SetupGeometry(a_this, a_geometry);
+            PatchLightingShaderProperty(a_this);
+            return result;
+        }
+
+        static inline REL::Relocation<decltype(SetupGeometry)> _SetupGeometry;
+    };
+
+#if GMF_ENABLE_CELL_ATTACH_PATCH
     bool PatchGeometryShader(RE::BSGeometry* a_geometry)
     {
         if (!a_geometry) {
             return false;
         }
 
-        auto& runtime = a_geometry->GetGeometryRuntimeData();
-        bool patched = false;
-        for (auto& property : runtime.properties) {
-            if (auto* shaderProperty = dynamic_cast<RE::BSLightingShaderProperty*>(property.get())) {
-                patched = PatchLightingShaderProperty(shaderProperty, a_geometry) || patched;
-            }
-        }
-        return patched;
+        // CommonLibSSE-NG 16+ exposes the shader slot directly and checks the game's own RTTI,
+        // which is safer than dynamic_cast on game objects.
+        return PatchLightingShaderProperty(a_geometry->lightingShaderProp_cast());
     }
 
     std::uint32_t PatchSceneObject(RE::NiAVObject* a_object)
@@ -222,42 +199,6 @@ namespace
         return patched;
     }
 
-    void PatchReference(RE::TESObjectREFR* a_reference)
-    {
-        if (!a_reference) {
-            return;
-        }
-
-        auto* object3D = a_reference->Get3D();
-        const auto patched = PatchSceneObject(object3D);
-        (void)patched;
-    }
-
-    void PatchAllCurrentlyLoadedReferences()
-    {
-        auto* tes = RE::TES::GetSingleton();
-        if (!tes) {
-            return;
-        }
-
-        tes->ForEachReference([&](RE::TESObjectREFR* a_reference) {
-            PatchReference(a_reference);
-            return RE::BSContainer::ForEachResult::kContinue;
-        });
-    }
-
-    void QueuePatchAllReferences()
-    {
-        auto* task = SKSE::GetTaskInterface();
-        if (!task) {
-            PatchAllCurrentlyLoadedReferences();
-            return;
-        }
-
-        task->AddTask([]() { PatchAllCurrentlyLoadedReferences(); });
-    }
-
-#if GMF_ENABLE_CELL_ATTACH_PATCH
     std::mutex g_pendingAttachMutex;
     std::unordered_set<std::uint32_t> g_pendingAttachRefs;
 
@@ -278,8 +219,7 @@ namespace
         if (auto* task = SKSE::GetTaskInterface()) {
             task->AddTask([a_refHandle, a_formID]() {
                 if (auto ref = a_refHandle.get()) {
-                    auto* object3D = ref->Get3D();
-                    PatchSceneObject(object3D);
+                    PatchSceneObject(ref->Get3D());
                 }
                 ClearAttachPending(a_formID);
             });
@@ -287,12 +227,10 @@ namespace
         }
 
         if (auto ref = a_refHandle.get()) {
-            auto* object3D = ref->Get3D();
-            PatchSceneObject(object3D);
+            PatchSceneObject(ref->Get3D());
         }
         ClearAttachPending(a_formID);
     }
-#endif
 
     class CellAttachSink final : public RE::BSTEventSink<RE::TESCellAttachDetachEvent>
     {
@@ -305,7 +243,6 @@ namespace
                 return RE::BSEventNotifyControl::kContinue;
             }
 
-#if GMF_ENABLE_CELL_ATTACH_PATCH
             auto refHandle = a_event->reference;
             auto ref = refHandle.get();
             if (!ref) {
@@ -325,9 +262,6 @@ namespace
 #endif
             // Defer patching to task queue; setup hook still provides correctness coverage.
             QueueDeferredAttachPatch(refHandle, formID);
-#else
-            // Attach patch path disabled for optimization: rely on setup hook patching only.
-#endif
             return RE::BSEventNotifyControl::kContinue;
         }
     };
@@ -338,23 +272,41 @@ namespace
     {
         auto* sources = RE::ScriptEventSourceHolder::GetSingleton();
         if (!sources) {
+            SKSE::log::error("Script event sources unavailable; cell-attach patching disabled.");
             return;
         }
 
         sources->AddEventSink<RE::TESCellAttachDetachEvent>(&g_cellAttachSink);
+        SKSE::log::info("Cell-attach patching enabled.");
     }
 
+    void OnSKSEMessage(SKSE::MessagingInterface::Message* a_message)
+    {
+        // Game event sources are only safe to use once the game data has loaded.
+        if (a_message && a_message->type == SKSE::MessagingInterface::kDataLoaded) {
+            RegisterEventSinks();
+        }
+    }
+#endif
 }
 
 SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 {
     InitializeLogging();
-    SKSE::Init(a_skse);
-    SKSE::AllocTrampoline(1 << 8);
-    LightingSetupHook::Install();
 
-    RegisterEventSinks();
-    // Startup sweep keeps currently loaded references in sync immediately.
-    QueuePatchAllReferences();
+    const auto* plugin = SKSE::PluginDeclaration::GetSingleton();
+    SKSE::log::info("{} {} loading on Skyrim {}", plugin->GetName(), plugin->GetVersion(), REL::Module::get().version());
+
+    SKSE::Init(a_skse);
+    // write_vfunc patches the vtable directly, so no trampoline is needed.
+    // The hook patches every lighting shader as its geometry is set up, so no startup sweep is needed.
+    LightingSetupHook::Install();
+    SKSE::log::info("BSLightingShaderProperty::SetupGeometry hook installed.");
+
+#if GMF_ENABLE_CELL_ATTACH_PATCH
+    if (auto* messaging = SKSE::GetMessagingInterface(); !messaging || !messaging->RegisterListener(OnSKSEMessage)) {
+        SKSE::log::error("Failed to register SKSE message listener; cell-attach patching disabled.");
+    }
+#endif
     return true;
 }

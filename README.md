@@ -7,7 +7,7 @@ SKSE plugin that patches lighting shader values on loaded geometry to reduce/adj
 - Windows with Visual Studio 2022 (Desktop development with C++)
 - CMake 3.21+
 - [vcpkg](https://github.com/microsoft/vcpkg)
-- Skyrim SE/AE with SKSE (for runtime testing)
+- Skyrim SE 1.5.97 or AE up to 1.7.104 with SKSE (AE 1.7.x needs SKSE 2.3.x and the 1.7.x Address Library)
 
 ## One-time setup
 
@@ -30,13 +30,14 @@ Optional: make `VCPKG_ROOT` persistent:
 setx VCPKG_ROOT "$env:USERPROFILE\vcpkg"
 ```
 
-3. Clone CommonLibSSE-NG:
+3. Clone CommonLibSSE-NG (alandtse fork, `ng` branch; v16.11.1 or newer is needed for Skyrim 1.7.99+):
 
 ```powershell
-git clone https://github.com/CharmedBaryon/CommonLibSSE-NG "<your path>\CommonLibSSE-NG"
+git clone --branch ng --recurse-submodules https://github.com/alandtse/CommonLibVR "<your path>\CommonLibSSE-NG"
 ```
 
-Repository: [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG)
+Repository: [alandtse/CommonLibSSE-NG](https://github.com/alandtse/CommonLibVR). Since v5.0.0 it is GPL-3.0 with a modding exception, which affects how the plugin may be distributed.
+The older CharmedBaryon CommonLibSSE-NG cannot load on Skyrim 1.7.99+ (no format-5 Address Library support).
 
 4. Set `COMMONLIBSSE_NG_DIR` to your local CommonLibSSE-NG checkout:
 
@@ -46,10 +47,7 @@ $env:COMMONLIBSSE_NG_DIR = "<your path>\CommonLibSSE-NG"
 
 ## Build the DLL
 
-This project supports two ways to provide CommonLibSSE:
-
-- local checkout (recommended if you already cloned `CommonLibSSE-NG`)
-- vcpkg package install (if your configured registry provides `CommonLibSSE`)
+The build needs a local CommonLibSSE-NG checkout. vcpkg only provides its dependencies.
 
 ### Use your local CommonLibSSE-NG clone
 
@@ -78,24 +76,6 @@ If you previously configured and got dependency errors, clear old configure stat
 ```powershell
 Remove-Item -Recurse -Force .\build\debug -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force .\build\release -ErrorAction SilentlyContinue
-```
-
-### Build with vcpkg-provided CommonLibSSE (optional)
-
-From the project root (`Glowing Mesh Fix SKSE`):
-
-### Debug build
-
-```powershell
-cmake --preset debug
-cmake --build --preset debug
-```
-
-### Release build
-
-```powershell
-cmake --preset release
-cmake --build --preset release
 ```
 
 The generated plugin DLL is built in the preset build directory:

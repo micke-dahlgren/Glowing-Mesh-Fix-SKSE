@@ -2,7 +2,8 @@
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "builtin-baseline": "d46283cf33cf5de7bd88e12156ce03882be1f179",
   "dependencies": [
-    "spdlog",
-    "rapidcsv"
+    "directxtk",
+    "rapidcsv",
+    "spdlog"
   ]
 }

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(GlowingMeshFix VERSION 0.1.0 LANGUAGES CXX)
+project(GlowingMeshFix VERSION 1.1.0 LANGUAGES CXX)
 
 set(COMMONLIBSSE_NG_DIR "" CACHE PATH "Path to a local CommonLibSSE-NG checkout")
 
@@ -11,16 +11,18 @@ endif()
 if(COMMONLIBSSE_NG_DIR AND EXISTS "${COMMONLIBSSE_NG_DIR}/CMakeLists.txt")
     # Build against a local CommonLibSSE-NG clone when available.
     set(BUILD_TESTS OFF CACHE BOOL "Disable CommonLibSSE tests for plugin builds" FORCE)
+    set(ENABLE_SKYRIM_VR OFF CACHE BOOL "This plugin targets Skyrim SE/AE only" FORCE)
+    set(COMMONLIB_PREBUILT OFF CACHE BOOL "Build CommonLibSSE from source" FORCE)
     add_subdirectory("${COMMONLIBSSE_NG_DIR}" "${CMAKE_BINARY_DIR}/commonlibsse-ng" EXCLUDE_FROM_ALL)
     include("${COMMONLIBSSE_NG_DIR}/cmake/CommonLibSSE.cmake")
 else()
-    find_package(CommonLibSSE CONFIG REQUIRED)
+    message(FATAL_ERROR "Set COMMONLIBSSE_NG_DIR to a local CommonLibSSE-NG checkout (alandtse fork, ng branch, v16.11.1+).")
 endif()
 
 add_commonlibsse_plugin(
     ${PROJECT_NAME}
     NAME "GlowingMeshFix"
-    AUTHOR "Gamer"
+    AUTHOR "micke.dahlgren"
     SOURCES
         src/main.cpp
 )
